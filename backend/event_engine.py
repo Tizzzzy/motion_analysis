@@ -87,11 +87,13 @@ def _event_litigate_motion(details: Dict[str, Any]) -> Dict[str, Any]:
 def _event_negotiate(details: Dict[str, Any]) -> Dict[str, Any]:
     cash_offer = float(details.get("settlement_cash", 35000.0) or 0)
     credits_offer = float(details.get("storage_credits", 20000.0) or 0)
+    terms_text = (details.get("terms") or "").lower()
+    opp_prob = details.get("opp_settlement_prob")
     total_package = cash_offer + credits_offer
-    includes_confidentiality = bool(details.get("confidentiality", True))
+    includes_confidentiality = bool(details.get("confidentiality", True)) and ("no confidential" not in terms_text)
     no_admission = bool(details.get("no_admission", True))
 
-    if cash_offer >= 30000.0 and total_package >= 50000.0 and includes_confidentiality and no_admission:
+    if cash_offer >= 30000.0 and total_package >= 50000.0 and includes_confidentiality and no_admission and (opp_prob is None or float(opp_prob) >= 0.30):
         # Realistic Strong Offer -> Opponent Acceptance / Modest Counter
         return {
             "event_id": "event_negotiate_success",
@@ -202,13 +204,13 @@ def _event_investigate(details: Dict[str, Any]) -> Dict[str, Any]:
         "event_id": "event_investigation_findings",
         "branch": "investigate",
         "title": "Pre-Answer Factual Audit Findings & Rule 408 Counsel Conference",
-        "date_elapsed_days": 32,  # ~1 month
+        "date_elapsed_days": 32,  # ~1 month audit; 30-day standstill concludes by Day 62
         "fees_incurred": 6800.0,
         "refinancing_impact": {
             "deadline_days": 75,
             "elapsed_days": 32,
             "missed_deadline": False,
-            "bank_status": "CONTROLLED — 45-day standstill agreement keeps docket clean during bank underwriting review.",
+            "bank_status": "CONTROLLED — Agreed 30-day standstill & expedited mediation (concluding by Day 62) keeps docket clear ahead of the 75-day bank underwriting review.",
         },
         "audit_findings_text": (
             "INTERNAL INVESTIGATION & RECORD AUDIT SUMMARY:\n\n"
@@ -219,8 +221,8 @@ def _event_investigate(details: Dict[str, Any]) -> Dict[str, Any]:
             "3. Insurance Position: Lakeview's general liability carrier confirms a $50,000 warehouseman's legal liability "
             "sub-limit under a reservation of rights, and agrees to contribute $30,000 toward an early mediated settlement.\n\n"
             "4. Informal Rule 408 Conference with Heartland: Sharing the dock log and past-due invoice off the record "
-            "persuaded Heartland's counsel to pause federal deadlines. The parties entered an agreed 45-day standstill and "
-            "agreed to attend mediation before former Magistrate Judge Schenkier."
+            "persuaded Heartland's counsel to pause federal deadlines. The parties entered an agreed 30-day standstill "
+            "(completing by Day 62, 13 days before Lakeview's 75-day refinancing deadline) and scheduled mediation before former Magistrate Judge Schenkier."
         ),
         "client_executive_reaction": {
             "speaker": "Elena Rostova, CEO",

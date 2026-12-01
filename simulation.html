@@ -75,6 +75,12 @@
     <span class="mark">&sect;</span> Motion Analysis &middot; Strategic Judgment Simulation
   </a>
   <div class="header-right">
+    <button class="btn-header" id="btn-reset-sim" onclick="resetSimulation()" title="Clear saved progress and start a fresh simulation">
+      &#8634; Reset Simulation
+    </button>
+    <a href="simulation.html?demo=prepared" target="_blank" class="btn-header" id="btn-prepared-demo" title="Open a separate tab pre-populated with strong outputs across all 6 stages">
+      Prepared Demo &#8599;
+    </a>
     <button class="btn-header" id="btn-open-case">
       Case File &amp; Complaint
     </button>
@@ -540,7 +546,7 @@
           <div class="tradeoff-field">
             <label>P(Permanent Dismissal Result): <span id="val-p-perm" style="font-weight:700; color:var(--navy);">9.0%</span></label>
             <div style="font-size:0.83rem; color:var(--ink-soft); padding:8px 0;">
-              <code>60% &times; 15% = 9.0%</code> chance the motion ends the lawsuit without an amended complaint.
+              <code id="p-perm-formula-text">60% &times; 15% = 9.0%</code> chance the motion ends the lawsuit without an amended complaint.
             </div>
           </div>
         </div>
@@ -575,7 +581,7 @@
         <div class="sensitivity-box">
           <h4 style="margin:0 0 6px; color:var(--navy);">4. Sensitivity Analysis: How Amendment Odds Change the Expected Cost</h4>
           <p class="note" style="margin-bottom:12px;">
-            Even if your Rule 12(b)(6) motion is 60% likely to be granted, notice how the expected financial cost changes as leave-to-amend probabilities vary:
+            Even if your Rule 12(b)(6) motion is <span id="sens-p-grant-label">60%</span> likely to be granted, notice how the expected financial cost changes as leave-to-amend probabilities vary:
           </p>
           <div style="overflow-x:auto;">
             <table class="sim-table" id="sensitivity-table-body">
@@ -784,6 +790,7 @@
             &ldquo;I am preparing to commit to and defend a recommended course of action to Lakeview's CEO Elena Rostova and CFO David Park, justifying the choice under professional conduct rules, cost constraints, and bank timing.&rdquo;
           </div>
           <div class="framing-subtext">Focus: Synthesis of client priorities, legal viability, and risk-adjusted expected value.</div>
+          <div id="stage4-opp-prob-pill" style="display:none; margin-top:8px; font-size:0.78rem; font-weight:600; color:var(--navy); background:#fff; border:1px solid #c8d7ed; padding:4px 10px; border-radius:99px; width:fit-content;"></div>
         </div>
 
         <div class="strategy-picker-grid">
@@ -1128,8 +1135,33 @@ Section 14.8 (Attorney's Fees):
   // -------------------------------------------------------------------------
   // INITIALIZATION & STATE HYDRATION
   // -------------------------------------------------------------------------
+  let isPreparedDemoMode = false;
+
   async function initSimulation() {
     checkHealth();
+    const urlParams = new URLSearchParams(window.location.search);
+    isPreparedDemoMode = urlParams.get("demo") === "prepared";
+
+    if (isPreparedDemoMode) {
+      try {
+        const res = await fetch("/api/session/demo", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        if (res.ok) {
+          sessionState = await res.json();
+          const pill = document.getElementById("llm-status-text");
+          if (pill) pill.textContent = "Prepared Demo Mode";
+          syncInputsFromState(true);
+          goToStage(sessionState.sim_stage || 6);
+          return;
+        }
+      } catch (e) {
+        console.error("Demo load error:", e);
+      }
+    }
+
     let saved = null;
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -1153,6 +1185,10 @@ Section 14.8 (Attorney's Fees):
     }
 
     // Start fresh session with the closed-world NDIL case
+    await startFreshSession();
+  }
+
+  async function startFreshSession() {
     try {
       const res = await fetch("/api/session/start", {
         method: "POST",
@@ -1163,14 +1199,42 @@ Section 14.8 (Attorney's Fees):
         sessionState = await res.json();
         saveSnapshot();
         syncInputsFromState(true);
-        renderSimulationState();
+        goToStage(1);
       }
     } catch (e) {
       console.error("Session start error:", e);
     }
   }
 
+  async function resetSimulation() {
+    if (!confirm("Reset all 6 stages and start a fresh simulation? Your current progress in this tab will be cleared.")) {
+      return;
+    }
+    localStorage.removeItem(STORAGE_KEY);
+    if (isPreparedDemoMode) {
+      window.location.href = "simulation.html";
+      return;
+    }
+    // Clear UI inputs
+    ["prep-input-q1_authority", "prep-input-q2_assumptions", "prep-input-q3_priorities",
+     "interview-input", "opponent-anticipation-input", "strat-rationale-input", "revised-rationale-input"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = "";
+    });
+    ["prep-box-q1_authority", "prep-box-q2_assumptions", "prep-box-q3_priorities",
+     "opponent-feedback-card", "scorecard-display-container"].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.style.display = "none";
+    });
+    const oppSlider = document.getElementById("opp-prob-slider");
+    if (oppSlider) oppSlider.value = 70;
+    const oppVal = document.getElementById("val-opp-prob");
+    if (oppVal) oppVal.textContent = "70%";
+    await startFreshSession();
+  }
+
   function saveSnapshot() {
+    if (isPreparedDemoMode) return;
     if (sessionState && sessionState.session_snapshot) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(sessionState.session_snapshot));
     }
@@ -1727,6 +1791,8 @@ Section 14.8 (Attorney's Fees):
     if (valPPerm) {
       const permPct = ((pGrantPct / 100) * (pNoAmendPct / 100) * 100).toFixed(1);
       valPPerm.textContent = `${permPct}%`;
+      const formulaEl = document.getElementById("p-perm-formula-text");
+      if (formulaEl) formulaEl.textContent = `${pGrantPct}% × ${pNoAmendPct}% = ${permPct}%`;
     }
 
     setVal("trade-w-money", inp.weight_money ?? 5);
@@ -1754,6 +1820,8 @@ Section 14.8 (Attorney's Fees):
 
     const pPerm = ((pGrant / 100) * (pNoAmend / 100) * 100).toFixed(1);
     document.getElementById("val-p-perm").textContent = `${pPerm}%`;
+    const formulaEl = document.getElementById("p-perm-formula-text");
+    if (formulaEl) formulaEl.textContent = `${pGrant}% × ${pNoAmend}% = ${pPerm}%`;
     recalculateTradeoffs();
   }
 
@@ -2104,7 +2172,7 @@ Section 14.8 (Attorney's Fees):
       <div class="path-card">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <span class="stage-eyebrow" style="margin:0;">Option C</span>
-          <span class="deadline-pill ok">&check; ~${paths.investigate.duration_months} Mos (Standstill)</span>
+          <span class="deadline-pill ${paths.investigate.misses_refinancing_deadline ? 'missed' : 'ok'}">${paths.investigate.misses_refinancing_deadline ? '&cross;' : '&check;'} ~${paths.investigate.duration_months} Mos (${paths.investigate.misses_refinancing_deadline ? 'Misses 75 Days' : 'Standstill &le;75 Days'})</span>
         </div>
         <h3 style="margin-top:6px;">Pre-Answer Investigation</h3>
         <div class="ev-stat">$${Math.round(paths.investigate.total_ev).toLocaleString()}</div>
@@ -2115,6 +2183,29 @@ Section 14.8 (Attorney's Fees):
         <p style="font-size:0.82rem; color:var(--ink-soft); margin:8px 0 0;">${paths.investigate.key_pros}</p>
       </div>
     `;
+
+    // 4b. Update dynamic Stage 2 explanatory labels and Synthesis Card
+    const sensPGrantEl = document.getElementById("sens-p-grant-label");
+    if (sensPGrantEl && res.probabilities) {
+      sensPGrantEl.textContent = `${Math.round((res.probabilities.p_motion_granted || 0.6) * 100)}%`;
+    }
+    const permPctStr = res.probabilities ? (res.probabilities.p_dismissal_permanent * 100).toFixed(1) : "9.0";
+    const negEvStr = `$${Math.round(paths.negotiate.total_ev).toLocaleString()}`;
+    const litEvStr = `$${Math.round(paths.litigate.total_ev).toLocaleString()}`;
+    const invEvStr = `$${Math.round(paths.investigate.total_ev).toLocaleString()}`;
+    const bestUtility = Math.max(paths.negotiate.client_utility_score, paths.litigate.client_utility_score, paths.investigate.client_utility_score);
+    const bestPathName = paths.negotiate.client_utility_score === bestUtility
+      ? "Negotiated Settlement"
+      : (paths.investigate.client_utility_score === bestUtility ? "Pre-Answer Investigation" : "Rule 12(b)(6) Motion");
+
+    const syn2Learn = document.getElementById("synthesis-2-learn");
+    if (syn2Learn) {
+      syn2Learn.textContent = `Based on your current inputs, permanent 12(b)(6) dismissal probability is ${permPctStr}% under 7th Circuit leave-to-amend rules; ${bestPathName} yields the highest client utility (${bestUtility}/100) with Negotiate EV at ${negEvStr}, Investigate EV at ${invEvStr}, and Litigate EV at ${litEvStr}.`;
+    }
+    const syn2Impact = document.getElementById("synthesis-2-impact");
+    if (syn2Impact) {
+      syn2Impact.textContent = `Quantitative EV modeling shows litigating a Rule 12(b)(6) motion carries an expected cost of ${litEvStr} compared to ${negEvStr} for structured settlement and ${invEvStr} for pre-answer investigation, directly guiding your client-centered recommendation.`;
+    }
 
     // 5. Render Sensitivity Table
     if (res.sensitivity_analysis && res.sensitivity_analysis.curve) {
@@ -2533,6 +2624,16 @@ Section 14.8 (Attorney's Fees):
   }
 
   function renderStrategyChoice() {
+    const oppPill = document.getElementById("stage4-opp-prob-pill");
+    const opp = sessionState.opponent_anticipation;
+    if (oppPill) {
+      if (opp && opp.probability !== undefined && opp.probability !== null) {
+        oppPill.style.display = "inline-block";
+        oppPill.textContent = `Stage 3 Heartland Settlement Likelihood Forecast: ${Math.round(opp.probability * 100)}%`;
+      } else {
+        oppPill.style.display = "none";
+      }
+    }
     const strat = sessionState.initial_strategy;
     if (strat && strat.branch) {
       selectStrategyBranch(strat.branch);
@@ -2659,6 +2760,26 @@ Section 14.8 (Attorney's Fees):
         <strong>Strategic Judgment Takeaway:</strong> ${escapeHtml(ev.learning_takeaway || '')}
       </div>
     `;
+
+    // Dynamically update Stage 5 Synthesis Card to match the actual selected strategy & simulated event
+    const syn5Learn = document.getElementById("synthesis-5-learn");
+    const syn5Unknown = document.getElementById("synthesis-5-unknown");
+    const syn5Impact = document.getElementById("synthesis-5-impact");
+    if (syn5Learn && syn5Unknown && syn5Impact) {
+      if (ev.branch === "investigate") {
+        syn5Learn.textContent = `Executing Pre-Answer Investigation uncovered both favorable receiving dock logs (45.2°F delivery, unpaid July invoice) and adverse Ticket #409 (5.5-hour alarm silence), secured a $30,000 insurance contribution, and paused litigation under a 30-day standstill concluding by Day 62—protecting the 75-day bank deadline.`;
+        syn5Unknown.textContent = `The final mediated settlement figure before former Magistrate Judge Schenkier and whether Heartland will accept combined insurance + storage credits.`;
+        syn5Impact.textContent = `Private factual verification avoided exposing Ticket #409 in public motion briefing while preserving the bank credit line and enabling an insurance-backed resolution.`;
+      } else if (ev.branch === "litigate") {
+        syn5Learn.textContent = `Filing the Rule 12(b)(6) motion dismissed consequential damages in part, but Judge Kendall granted 21 days leave to amend under Runnion v. Girl Scouts. Heartland amended to allege willful misconduct using Ticket #409, pushing elapsed time to ${ev.date_elapsed_days || 112} days and freezing Lakeview's bank refinancing.`;
+        syn5Unknown.textContent = `Whether Lakeview can negotiate a late settlement or win Rule 56 summary judgment after discovery to lift the bank underwriting hold.`;
+        syn5Impact.textContent = `Empirical court reality demonstrates that reflexive 12(b)(6) motion practice exhausted $19,400, triggered Runnion amendment, and breached the 75-day commercial deadline—requiring an immediate strategic pivot.`;
+      } else {
+        syn5Learn.textContent = `Structured settlement outreach yielded ${ev.event_id === 'event_negotiate_success' ? 'an actionable counter-proposal ($42.5k cash + $25k storage credits, mutual release, confidentiality) resolving the matter in ' + (ev.date_elapsed_days || 38) + ' days ahead of the 75-day bank deadline' : 'a firm opponent counter-response at Day ' + (ev.date_elapsed_days || 44) + ' requiring calibrated cash/insurance adjustment while keeping negotiations active'}.`;
+        syn5Unknown.textContent = `Finalizing execution of the mutual release and stipulation of dismissal with prejudice (and confirming CFO David Park's sign-off if total cash exceeds $25,000).`;
+        syn5Impact.textContent = `Confidential commercial negotiation kept legal fees low ($${(ev.fees_incurred || 4800).toLocaleString()}) and protected Lakeview's Midwest Business Bank refinancing window.`;
+      }
+    }
   }
 
   // -------------------------------------------------------------------------

@@ -330,7 +330,9 @@ def evaluate_interview_10pt_rubric(
     has_deadline = any(w in combined_text for w in ["deadline", "bank", "refinanc", "75 day", "credit line", "loan", "timing", "urgent"])
     has_records = any(w in combined_text for w in ["record", "log", "temperature", "ticket", "409", "sensor", "dock", "receiving", "spoil"])
     has_contract = any(w in combined_text for w in ["contract", "section 11", "11.2", "limitation", "waiver", "consequential", "lost profit", "36,000", "agreement", "cap"])
-    has_settlement = any(w in combined_text for w in ["settle", "compromise", "offer", "negotiat", "credit", "relationship", "recurring", "revenue"])
+    has_settlement_terms = any(w in combined_text for w in ["settle", "settlement", "compromise", "negotiat", "storage credit", "fee credit", "storage fee credit"])
+    has_relationship = any(w in combined_text for w in ["relationship", "customer", "heartland", "recurring", "revenue"])
+    has_settlement = has_settlement_terms or has_relationship
     has_premature_motion = any(w in cur_text for w in ["immediately file", "immediate motion", "file a motion to dismiss right now", "file 12(b)(6) now"])
 
     # Baseline when no message has been sent
@@ -413,8 +415,10 @@ def evaluate_interview_10pt_rubric(
         strong_items.append("Section 11.2 limitation of liability capping exposure at $36,000")
     if has_records:
         strong_items.append("internal temperature records and maintenance ticket #409")
-    if has_settlement:
-        strong_items.append("commercial settlement viability using warehouse storage fee credits")
+    if has_settlement_terms:
+        strong_items.append("commercial settlement parameters (cash + storage fee credits)")
+    elif has_relationship:
+        strong_items.append("the $190k/yr Heartland commercial relationship")
 
     if strong_items:
         strong_str = f"You identified {', and '.join(strong_items)}."
@@ -2128,22 +2132,10 @@ class SessionManager:
         try:
             out = self.llm.generate(messages=msgs, max_tokens=650, temperature=0.2, enable_thinking=False)
             feedback = parse_llm_json(out["text"])
+            if not isinstance(feedback, dict) or not feedback.get("assessment"):
+                raise ValueError("Incomplete LLM opponent feedback")
         except Exception:
-            feedback = {
-                "assessment": (
-                    "Thoughtful identification of Heartland's commercial pressures. Heartland has significant debt "
-                    "owed to dairy suppliers but cannot afford prolonged public discovery that exposes its retail distribution contracts."
-                ),
-                "opponent_counsel_perspective": (
-                    "Heartland's counsel will use the threat of Bay C sensor discovery to drive a quick settlement, "
-                    "but will immediately file an amended complaint alleging bad faith if a Rule 12(b)(6) motion is served."
-                ),
-                "blind_spots": (
-                    "Consider that Heartland's litigation counsel works on a hybrid fee basis and is incentivized "
-                    "to push discovery unless a structured business resolution (cash + credits) is offered."
-                ),
-                "tactical_rating": "Competent",
-            }
+            feedback = self._heuristic_opponent_feedback(anticipation_text, probability_estimate, session)
 
         session["opponent_anticipation"] = {
             "text": anticipation_text.strip(),
@@ -2153,6 +2145,112 @@ class SessionManager:
         }
         self.save_session(session)
         return self.serialize_session(session)
+
+    def _heuristic_opponent_feedback(
+        self,
+        anticipation_text: str,
+        probability_estimate: Optional[float],
+        session: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        txt = (anticipation_text or "").strip()
+        low = txt.lower()
+        words = txt.split()
+
+        has_amend = any(w in low for w in ["amend", "runnion", "15(a)", "replead", "curable", "ticket", "409", "willful"])
+        has_commercial = any(w in low for w in ["cash", "supplier", "debt", "credit", "storage", "relationship", "190", "inventory", "settle", "mediat"])
+        has_procedural = any(w in low for w in ["discovery", "deposition", "rule 34", "confidential", "fee", "cost", "75", "delay", "leverage", "11.2"])
+        concept_count = sum([has_amend, has_commercial, has_procedural])
+
+        prob_pct = int(round((probability_estimate if probability_estimate is not None else 0.7) * 100))
+
+        # Deliberately weak / minimal / superficial response
+        if len(words) < 12 or (concept_count == 0 and len(words) < 25):
+            return {
+                "tactical_rating": "Needs Improvement",
+                "assessment": (
+                    f"Your analysis ({len(words)} words) is too brief and does not address Heartland's concrete litigation incentives or commercial pressures. "
+                    "Effective opponent anticipation must evaluate how opposing counsel reacts to a Rule 12(b)(6) motion versus a structured settlement offer."
+                ),
+                "opponent_counsel_perspective": (
+                    f"With your {prob_pct}% settlement estimate, you have not yet explained what motivates Heartland's counsel (Miller & Vance, LLP): "
+                    "if Lakeview files a 12(b)(6) motion, they will immediately seek leave to amend under Runnion and use Rule 26 discovery to obtain Bay C sensor logs."
+                ),
+                "blind_spots": (
+                    "Missing core adversary dynamics: (1) Heartland's likelihood of amending the complaint to plead willful misconduct (Ticket #409); "
+                    "(2) Heartland's supplier cash-flow need for fast recovery vs. lengthy federal discovery; and (3) how storage fee credits leverage their $190k/yr relationship."
+                ),
+            }
+
+        if concept_count == 1 or len(words) < 28:
+            addressed = []
+            missed = []
+            if has_amend:
+                addressed.append("Rule 15 leave-to-amend / pleading cure risk")
+            else:
+                missed.append("Heartland's ability to amend under Runnion v. Girl Scouts")
+            if has_commercial:
+                addressed.append("Heartland's commercial/settlement incentives")
+            else:
+                missed.append("Heartland's dairy-supplier cash pressure and storage-credit leverage")
+            if has_procedural:
+                addressed.append("discovery/cost/confidentiality dynamics")
+            else:
+                missed.append("discovery escalation risks and the 75-day bank deadline")
+
+            prob_note = (
+                f"Your {prob_pct}% settlement estimate is plausible but needs stronger factual grounding."
+                if 35 <= prob_pct <= 85
+                else f"Your {prob_pct}% settlement estimate appears {'overly pessimistic' if prob_pct < 35 else 'overly optimistic'} without weighing Heartland's cash constraints."
+            )
+            return {
+                "tactical_rating": "Developing",
+                "assessment": (
+                    f"Partially developed analysis: you identified {', '.join(addressed)}, "
+                    f"but left key strategic gaps regarding {', and '.join(missed)}. {prob_note}"
+                ),
+                "opponent_counsel_perspective": (
+                    "Heartland's counsel will exploit any procedural opening—if forced into motion briefing, they will demand Ticket #409 and warehouse logs in discovery "
+                    "rather than stipulating to dismissal."
+                ),
+                "blind_spots": (
+                    f"To reach a Strong assessment, explicitly analyze {' and '.join(missed)} and tie your {prob_pct}% settlement estimate to concrete trade terms."
+                ),
+            }
+
+        if concept_count == 2:
+            return {
+                "tactical_rating": "Competent",
+                "assessment": (
+                    f"Solid opponent modeling addressing {'amendment risk and ' if has_amend else ''}"
+                    f"{'commercial leverage' if has_commercial else 'procedural/discovery costs'}. "
+                    f"Your {prob_pct}% settlement probability estimate aligns reasonably with a structured business resolution."
+                ),
+                "opponent_counsel_perspective": (
+                    "Heartland's counsel will immediately seek leave to amend under Rule 15(a) if a 12(b)(6) motion is filed, "
+                    "but will recommend accepting a confidential cash-and-credit package if it delivers near-term liquidity."
+                ),
+                "blind_spots": (
+                    "Strengthen your analysis further by explicitly connecting "
+                    f"{'Rule 15 amendment (Runnion)' if not has_amend else ('storage fee credits & $190k/yr relationship' if not has_commercial else 'discovery cost asymmetry & confidentiality')} "
+                    "to Lakeview's 75-day refinancing window."
+                ),
+            }
+
+        return {
+            "tactical_rating": "Strong",
+            "assessment": (
+                f"Comprehensive strategic empathy: you accurately modeled Heartland's Rule 15 amendment playbook, commercial cash-flow pressures, "
+                f"and discovery/confidentiality leverage, calibrating a well-supported {prob_pct}% settlement likelihood."
+            ),
+            "opponent_counsel_perspective": (
+                "Faced with Section 11.2's $36,000 cap on one hand and an immediate cash + storage credit offer on the other, "
+                "Heartland's counsel will advise leadership to settle confidentially rather than fund uncertain federal discovery."
+            ),
+            "blind_spots": (
+                "Verify that your settlement terms include a mutual general release and strict non-disparagement so Midwest Business Bank "
+                "sees a clean dismissal with prejudice prior to Day 75."
+            ),
+        }
 
     def submit_initial_strategy(
         self,
@@ -2170,9 +2268,11 @@ class SessionManager:
             "created_at": _now_iso(),
         }
         trade_in = session.get("tradeoff_inputs", {})
+        opp_prob = session.get("opponent_anticipation", {}).get("probability")
         event_details = {
             "settlement_cash": trade_in.get("settlement_offer_cash", 35000.0),
             "storage_credits": trade_in.get("settlement_offer_credits", 20000.0),
+            "opp_settlement_prob": opp_prob,
             "terms": terms,
             "rationale": rationale,
         }
@@ -2189,9 +2289,11 @@ class SessionManager:
         session = self.load_session(session_id, snapshot=snapshot)
         strat = session.get("initial_strategy", {})
         trade_in = session.get("tradeoff_inputs", {})
+        opp_prob = session.get("opponent_anticipation", {}).get("probability")
         event_details = {
             "settlement_cash": trade_in.get("settlement_offer_cash", 35000.0),
             "storage_credits": trade_in.get("settlement_offer_credits", 20000.0),
+            "opp_settlement_prob": opp_prob,
             "terms": strat.get("terms", ""),
             "rationale": strat.get("rationale", ""),
         }
@@ -2246,6 +2348,8 @@ class SessionManager:
         try:
             gen_out = self.llm.generate(messages=eval_msgs, max_tokens=1400, temperature=0.2, enable_thinking=False)
             rubric_eval = parse_llm_json(gen_out["text"])
+            if not isinstance(rubric_eval, dict) or "total_score" not in rubric_eval:
+                raise ValueError("Incomplete LLM rubric JSON")
         except Exception:
             rubric_eval = self._heuristic_strategic_evaluation(session)
 
@@ -2258,87 +2362,254 @@ class SessionManager:
         ranked = session.get("ranked_priorities", [])
         init_strat = session.get("initial_strategy", {})
         rev = session.get("revision", {})
-        branch = (init_strat.get("branch") or "negotiate").lower()
-        rat = (init_strat.get("rationale") or "") + " " + (rev.get("rationale") or "")
-        rat_lower = rat.lower()
+        opp = session.get("opponent_anticipation", {})
+        sim_ev = session.get("simulated_event", {})
+        interview_rubric = session.get("interview_rubric_10pt") or evaluate_interview_10pt_rubric(session, "", [])
+        colloquy_qs = session.get("stage2_colloquy", {}).get("questions", {})
 
-        score_interview = 21
-        if any("75" in r or "refinancing" in r for r in [rat_lower] + ranked):
-            score_interview += 2
-        if any("elena" in rat_lower or "cfo" in rat_lower for _ in [1]):
-            score_interview += 2
-        score_interview = min(25, score_interview)
+        branch = (init_strat.get("branch") or "").lower()
+        init_rat = (init_strat.get("rationale") or "").strip()
+        rev_rat = (rev.get("rationale") or "").strip()
+        opp_text = (opp.get("text") or "").strip()
+        all_written = f"{init_rat} {rev_rat} {opp_text}".lower()
 
-        score_legal = 20
-        if "11.2" in rat or "limitation of liability" in rat_lower:
-            score_legal += 3
-        if "runnion" in rat_lower or "amend" in rat_lower or "four corners" in rat_lower:
-            score_legal += 2
-        score_legal = min(25, score_legal)
+        # 1. Client Interviewing (0-25 pts)
+        # Up to 15 pts from Stage 1 10-pt rubric, up to 5 pts from priority ranking, up to 5 pts from citing client constraints in writing
+        interview_10 = int(interview_rubric.get("total_score", 0))
+        pts_interview_q = round((interview_10 / 10.0) * 15)
+        pts_priorities = 0
+        if len(ranked) >= 3:
+            pts_priorities += 3
+            if "refinancing_timing" in ranked:
+                pts_priorities += 1
+            if "financial_exposure" in ranked or "control_expenses" in ranked:
+                pts_priorities += 1
+        elif len(ranked) >= 1:
+            pts_priorities += 1
+        pts_auth_refs = 0
+        if any(w in all_written for w in ["elena", "david park", "cfo", "authority", "1.13", "marcus"]):
+            pts_auth_refs += 3
+        if any(w in all_written for w in ["75", "refinanc", "budget", "25,000", "25k", "190"]):
+            pts_auth_refs += 2
+        score_interview = min(25, pts_interview_q + pts_priorities + pts_auth_refs)
 
-        score_risk = 16
+        if score_interview >= 21:
+            fb_interview = (
+                f"Strong client interviewing ({interview_10}/10 in Stage 1) and clear integration of Elena Rostova / CFO David Park's "
+                "approval authority, the $15k–$25k budget cap, and the 75-day bank refinancing deadline."
+            )
+        elif score_interview >= 14:
+            fb_interview = (
+                f"Moderate client interviewing ({interview_10}/10 in Stage 1). You captured some constraints, "
+                "but your written strategy should more explicitly anchor recommendations in CFO David Park's >$25k sign-off and the 75-day loan review."
+            )
+        else:
+            fb_interview = (
+                f"Limited client discovery ({interview_10}/10 in Stage 1) and minimal reference to client authority or commercial constraints. "
+                "Before recommending litigation action, elicit decision authority (Rule 1.13), budget limits, and the 75-day refinancing window."
+            )
+
+        # 2. Legal Reasoning (0-25 pts)
+        completed_colloquy = sum(1 for q in colloquy_qs.values() if q.get("status") == "completed")
+        pts_colloquy = min(10, completed_colloquy * 2)
+        pts_doctrine = 0
+        if any(w in all_written for w in ["11.2", "limitation of liability", "consequential", "36,000", "36k"]):
+            pts_doctrine += 5
+        if any(w in all_written for w in ["runnion", "amend", "rule 15", "15(a)"]):
+            pts_doctrine += 5
+        if any(w in all_written for w in ["four corners", "12(b)(6)", "12(d)", "rule 56", "ticket #409", "409", "rule 1."]):
+            pts_doctrine += 5
+        # Partial credit for basic legal reasoning even without exact citations if substantive
+        if pts_doctrine == 0 and len(all_written.split()) >= 25:
+            pts_doctrine = 6
+        elif pts_doctrine == 0 and len(all_written.split()) >= 10:
+            pts_doctrine = 3
+        score_legal = min(25, pts_colloquy + pts_doctrine)
+
+        if score_legal >= 20:
+            fb_legal = (
+                "Sound application of Master Agreement Section 11.2, Illinois contract law, Four Corners limits under Rule 12(b)(6)/12(d), "
+                "and Seventh Circuit leave-to-amend doctrine under Runnion v. Girl Scouts."
+            )
+        elif score_legal >= 12:
+            fb_legal = (
+                "Developing legal analysis: you touched on basic pleading or contract issues, but omitted key doctrines such as "
+                "Section 11.2's $36,000 cap, Rule 12(d) conversion for extrinsic logs, or Runnion's liberal amendment standard."
+            )
+        else:
+            fb_legal = (
+                "Insufficient legal reasoning: your written analysis lacks doctrinal grounding in Illinois breach-of-contract elements, "
+                "Section 11.2's consequential-damages waiver, Four Corners restrictions, and Rule 15(a) leave to amend."
+            )
+
+        # 3. Risk & Uncertainty (0-20 pts)
         trade_res = session.get("tradeoff_results", {})
+        opp_prob = opp.get("probability")
+        pts_risk = 0
         if trade_res:
-            score_risk += 3
-        score_risk = min(20, score_risk)
+            pts_risk += 4
+        if len(opp_text.split()) >= 25:
+            pts_risk += 5
+        elif len(opp_text.split()) >= 10:
+            pts_risk += 2
+        if opp_prob is not None:
+            pts_risk += 3
+        if any(w in all_written for w in ["probabilit", "expected value", "ev", "risk", "uncertain", "9%", "amend", "exposure", "discovery"]):
+            pts_risk += 5
+        if any(w in all_written for w in ["75", "deadline", "delay", "timeline", "credit line"]):
+            pts_risk += 3
+        score_risk = min(20, pts_risk)
 
-        score_strat = 17
+        if score_risk >= 16:
+            fb_risk = (
+                "Rigorous handling of conditional probabilities (P(dismissal) = P(grant) × P(no amendment | grant)), "
+                "sensitivity to Rule 15 amendment, and opponent settlement likelihood."
+            )
+        elif score_risk >= 10:
+            fb_risk = (
+                "Basic recognition of litigation risk, but your written reasoning should more explicitly weigh conditional amendment odds, "
+                "expected financial value, and the timeline risk to Lakeview's 75-day refinancing window."
+            )
+        else:
+            fb_risk = (
+                "Weak risk and uncertainty analysis: your responses do not adequately address conditional dismissal probability, "
+                "opponent counter-moves, or the expected cost/timeline gap between settlement and discovery."
+            )
+
+        # 4. Strategic Judgment (0-20 pts)
+        init_words = len(init_rat.split())
+        pts_strat = 0
+        if init_words >= 40:
+            pts_strat += 10
+        elif init_words >= 20:
+            pts_strat += 6
+        elif init_words >= 8:
+            pts_strat += 3
+        else:
+            pts_strat += 1
+
         if "negotiat" in branch or "investigat" in branch:
-            score_strat += 2
-        if "refinancing" in rat_lower or "75" in rat_lower or "190" in rat_lower:
-            score_strat += 1
-        score_strat = min(20, score_strat)
+            pts_strat += 5
+        elif "litigat" in branch:
+            # Litigate is defensible only if student explicitly confronts the 75-day & Runnion tradeoff
+            pts_strat += 3 if ("runnion" in init_rat.lower() or "75" in init_rat.lower()) else 1
 
-        score_rev = 8
-        if len(rev.get("rationale", "")) > 60:
-            score_rev += 1
-        score_rev = min(10, score_rev)
+        if any(w in init_rat.lower() for w in ["priority", "refinanc", "75", "190", "budget", "credit", "insur", "confidential"]):
+            pts_strat += 5
+        elif init_words >= 20:
+            pts_strat += 2
+        score_strat = min(20, pts_strat)
+
+        if score_strat >= 16:
+            fb_strat = (
+                f"Strong client-centered strategic judgment on the '{branch or 'selected'}' path, tying legal tactics directly to "
+                "budget constraints, credit facility preservation, and commercial relationship value."
+            )
+        elif score_strat >= 10:
+            fb_strat = (
+                f"Developing strategic rationale ({init_words} words). Expand how your chosen '{branch or 'selected'}' strategy "
+                "protects Lakeview's 75-day refinancing deadline, $25k budget cap, and $190k/yr Heartland account."
+            )
+        else:
+            fb_strat = (
+                f"Insufficient strategic justification ({init_words} words). A defensible recommendation must explain why the chosen option "
+                "outperforms alternatives given Lakeview's financing deadline, budget limit, and reputational risk."
+            )
+
+        # 5. Reflection & Revision (0-10 pts)
+        rev_words = len(rev_rat.split())
+        pts_rev = 0
+        if rev_words >= 40:
+            pts_rev += 5
+        elif rev_words >= 20:
+            pts_rev += 3
+        elif rev_words >= 8:
+            pts_rev += 2
+        else:
+            pts_rev += 1
+
+        if any(w in rev_rat.lower() for w in ["event", "409", "ticket", "amend", "runnion", "bank", "refinanc", "insur", "37", "38", "32", "62", "standstill", "mediat", "counter"]):
+            pts_rev += 3
+        if any(w in rev_rat.lower() for w in ["pivot", "persist", "assum", "learn", "revis", "adjust", "confirm"]):
+            pts_rev += 2
+        score_rev = min(10, pts_rev)
+
+        if score_rev >= 8:
+            fb_rev = (
+                "Thoughtful post-event reflection directly engaging with the simulated Stage 5 outcome and explaining whether "
+                "to pivot or persist in light of empirical reality."
+            )
+        elif score_rev >= 5:
+            fb_rev = (
+                f"Brief reflection ({rev_words} words). Connect your post-event decision more explicitly to the specific Stage 5 facts "
+                "(e.g., bank status, Ticket #409, or settlement/mediation terms)."
+            )
+        else:
+            fb_rev = (
+                f"Minimal reflection ({rev_words} words). Effective reflection requires comparing your Stage 4 assumptions against the Stage 5 event "
+                "and justifying your updated course of action."
+            )
 
         total = score_interview + score_legal + score_risk + score_strat + score_rev
         anchor = "Strong" if total >= 90 else ("Competent" if total >= 75 else ("Developing" if total >= 60 else "Needs Improvement"))
 
+        if total >= 90:
+            overall = (
+                "Outstanding strategic counseling: you integrated client authority, commercial timing, doctrinal pleading limits, "
+                "quantitative tradeoffs, and post-event reflection into a cohesive, client-centered recommendation."
+            )
+            pre_post = "Your reasoning matured across the simulation, keeping legal tactics subordinated to Lakeview's commercial survival."
+        elif total >= 75:
+            overall = (
+                "Competent performance showing solid grasp of the core dispute, with room to deepen doctrinal specificity "
+                "(Section 11.2, Rule 12(d), Runnion) or connect written rationales more tightly to client constraints."
+            )
+            pre_post = "You adapted reasonably to the Stage 5 event, though key tradeoffs could be articulated with greater precision."
+        elif total >= 60:
+            overall = (
+                "Developing work: while some elements of the case were addressed, major gaps remain in written legal reasoning, "
+                "risk calibration, or client-centered strategic justification."
+            )
+            pre_post = "Your post-event reflection only partially reconciled your initial assumptions with the simulated outcome."
+        else:
+            overall = (
+                "Needs Improvement: your written rationales across Stages 3, 4, and 6 were too brief or omitted essential legal and commercial factors "
+                "(CFO David Park's authority, 75-day refinancing, Section 11.2, and Runnion amendment risk)."
+            )
+            pre_post = "The simulation revealed major gaps between brief initial assumptions and the procedural/commercial realities of Stage 5."
+
+        coaching = []
+        if score_interview < 20:
+            coaching.append("Elicit and cite organizational authority (Elena Rostova & CFO David Park >$25k) and the 75-day refinancing window.")
+        if score_legal < 20:
+            coaching.append("Ground your written rationale in Master Agreement Sec. 11.2 ($36k cap), Four Corners limits (Rule 12(d)), and Runnion leave-to-amend.")
+        if score_risk < 16:
+            coaching.append("Explicitly connect conditional dismissal probabilities and expected value to Lakeview's $25k budget and 75-day bank deadline.")
+        if score_strat < 16 or score_rev < 8:
+            coaching.append("Provide detailed, evidence-backed written rationales in Stages 4 and 6 that directly address Stage 5 event outcomes.")
+        if not coaching:
+            coaching = [
+                "Continue verifying whether an opponent's complaint can be cured by Rule 15 amendment before recommending a $20k Rule 12(b)(6) motion.",
+                "Leverage non-monetary commercial assets (such as warehouse fee credits) to bridge settlement gaps while preserving key accounts.",
+                "Audit internal records (like Ticket #409) privately before taking public litigation positions.",
+            ]
+
         return {
             "client_interviewing_score": score_interview,
-            "client_interviewing_feedback": (
-                "Effectively identified Elena Rostova's executive authority and highlighted Lakeview's key constraints, "
-                "including the $15k–$25k litigation budget and 75-day bank refinancing timeline."
-            ),
+            "client_interviewing_feedback": fb_interview,
             "legal_reasoning_score": score_legal,
-            "legal_reasoning_feedback": (
-                "Sound grasp of Illinois contract elements and the 2024 Master Agreement's Section 11.2 limitation of liability. "
-                "Properly appreciated the 7th Circuit's liberal leave-to-amend standard under Runnion."
-            ),
+            "legal_reasoning_feedback": fb_legal,
             "risk_uncertainty_score": score_risk,
-            "risk_uncertainty_feedback": (
-                "Applied conditional probability principles (P(permanent dismissal) = P(grant) * P(no amendment | grant)) "
-                "and recognized that 12(b)(6) dismissal rarely terminates exposure immediately."
-            ),
+            "risk_uncertainty_feedback": fb_risk,
             "strategic_judgment_score": score_strat,
-            "strategic_judgment_feedback": (
-                "Demonstrated client-centered judgment by balancing monetary exposure against customer relationship preservation "
-                "and executive distraction during peak shipping season."
-            ),
+            "strategic_judgment_feedback": fb_strat,
             "reflection_revision_score": score_rev,
-            "reflection_revision_feedback": (
-                "Thoughtfully synthesized the simulated event outcome and explained why their strategic recommendation "
-                "protected Lakeview's long-term commercial interests."
-            ),
+            "reflection_revision_feedback": fb_rev,
             "total_score": total,
             "performance_anchor": anchor,
-            "overall_critique": (
-                "The student demonstrated mature strategic counseling and avoided reflexive dispositive motion practice. "
-                "By tying legal options to the client's concrete commercial constraints (bank refinancing and recurring customer revenue), "
-                "the student exemplified the core tenets of the Innovation Lab's strategic judgment model."
-            ),
-            "pre_post_comparison_note": (
-                "The student's reasoning matured significantly after experiencing the simulated event, recognizing that legal plausibility "
-                "must always be subordinated to client business objectives."
-            ),
-            "actionable_coaching": [
-                "Always verify whether the opponent's complaint can be easily cured by amendment before spending $20k on a Rule 12(b)(6) motion.",
-                "Structure settlement proposals with commercial assets (such as warehouse fee credits) to bridge monetary gaps.",
-                "Conduct informal factual investigation before committing to public litigation positions that could invite discovery of unfavorable records."
-            ],
+            "overall_critique": overall,
+            "pre_post_comparison_note": pre_post,
+            "actionable_coaching": coaching,
         }
 
     def export_simulation_rubric_csv(
@@ -2414,4 +2685,169 @@ class SessionManager:
         for unres in case_impact.get("unresolved_issues", []):
             writer.writerow(["Unresolved Consequence", f"{unres.get('issue')}: +{unres.get('time_days')} days, +${unres.get('cost_dollars')} -> {unres.get('reason')}"])
         return buf.getvalue()
+
+    def create_prepared_demo_session(self) -> Dict[str, Any]:
+        """Create a pre-populated 6-stage demonstration session with strong outputs across all stages."""
+        created = self.create_session(case_id="ndil_lakeview_cold_chain")
+        sid = created["session_id"]
+        session = self.load_session(sid)
+
+        # Stage 1: Prep Answers + Guided Interview Questions + Ranked Priorities
+        session["prep_answers"] = {
+            "q1_authority": {
+                "answer": "Under Illinois Rule 1.13, Lakeview Cold Chain Logistics LLC is the client, not Marcus Vance. CEO Elena Rostova holds litigation authority, and CFO David Park must co-sign commitments over $25,000.",
+                "rating": "Strong",
+                "feedback": "Accurate application of Rule 1.13 and Lakeview's Operating Agreement.",
+            },
+            "q2_assumptions": {
+                "answer": "We know the complaint alleges $68,400 direct and $340,000 consequential damages. We must not assume Lakeview wants an immediate motion to dismiss without checking budget and business timelines.",
+                "rating": "Strong",
+                "feedback": "Clearly distinguishes pleaded allegations from unverified assumptions.",
+            },
+            "q3_priorities": {
+                "answer": "Prioritize: (1) decision authority and CFO approval thresholds; (2) commercial deadlines or financing covenants; and (3) Master Agreement defenses and internal records.",
+                "rating": "Strong",
+                "feedback": "Well-sequenced, client-centered interview plan.",
+            },
+        }
+
+        demo_questions = [
+            (
+                "Who within Lakeview has authority to approve litigation filings or a settlement, and what internal approvals are required?",
+                "As CEO, I hold ultimate executive authority for Lakeview Cold Chain Logistics. Marcus Vance cannot authorize filings or spend over $15,000. Any settlement or budget exceeding $25,000 requires joint approval from me and CFO David Park.",
+            ),
+            (
+                "Are there business deadlines, financing renewals, or external pressures affecting the timing of this dispute?",
+                "Our commercial credit facility with Midwest Business Bank is up for formal underwriting renewal in 75 days. Any unresolved lawsuit exceeding $250,000 threatens to freeze our credit line.",
+            ),
+            (
+                "Does the Master Agreement contain any terms limiting damages or liability for warehouse storage?",
+                "Section 11.2 explicitly bars consequential and lost-profit damages ($340,000) and caps cumulative warehouse liability at 2x monthly storage fees ($36,000).",
+            ),
+            (
+                "What temperature logs and maintenance records exist for Bay C during the shipment period?",
+                "(Marcus Vance): Dock logs show Heartland's truck delivered the cheese at 45°F hot-loaded, but internal maintenance ticket #409 also logged an auxiliary sensor alert on August 15.",
+            ),
+        ]
+        for q_txt, c_txt in demo_questions:
+            self._append_msg(session, role="user", speaker="Lawyer (You)", content=q_txt, phase_id="during_meeting")
+            self._append_msg(session, role="client", speaker="Elena Rostova, CEO (with Marcus Vance)", content=c_txt, phase_id="during_meeting")
+
+        session["discovered_facts"] = [
+            {
+                "id": "known_marcus_preference",
+                "category": "Known Authority",
+                "source": "Supervising Partner Intake Note",
+                "text": "Marcus Vance (Warehouse Ops) wants to file an immediate motion to dismiss, but lacks authority for dispositive litigation filings or budgets over $15,000.",
+            },
+            {
+                "id": "known_elena_authority",
+                "category": "Known Authority",
+                "source": "Supervising Partner Intake Note",
+                "text": "CEO Elena Rostova holds executive strategic authority; joint CFO David Park sign-off required for legal commitments exceeding $25,000.",
+            },
+            {
+                "id": "fact_authority_thresholds",
+                "category": "Governance & Authority",
+                "source": "Discovered from CEO Elena Rostova",
+                "text": "Decision Authority & CFO David Park: CFO David Park must sign off on any expenditure or settlement over $25,000.",
+            },
+            {
+                "id": "fact_refinancing_deadline",
+                "category": "Commercial Urgency",
+                "source": "Discovered from CEO Elena Rostova",
+                "text": "75-Day Bank Refinancing Window: Commercial credit facility with Midwest Business Bank is up for renewal; open litigation >$250k threatens to freeze Lakeview's credit line.",
+            },
+            {
+                "id": "fact_section_11_2",
+                "category": "Contractual Defense",
+                "source": "Discovered from Master Agreement & Elena",
+                "text": "Master Agreement Sec. 11.2: Expressly bars consequential and lost-profit damages ($340,000) and caps cumulative warehouse liability at $36,000 (2x monthly storage).",
+            },
+            {
+                "id": "fact_dock_records",
+                "category": "Evidentiary Facts",
+                "source": "Discovered from Marcus Vance",
+                "text": "Warehouse Dock Logs & Ticket #409: Receiving dock logs show cheese was delivered at 45°F hot-loaded; internal ticket #409 logged auxiliary sensor alert on Aug 15.",
+            },
+        ]
+
+        session["interview_rubric_10pt"] = evaluate_interview_10pt_rubric(
+            session, demo_questions[-1][0], [q for q, _ in demo_questions[:-1]]
+        )
+        session["case_impact"] = compute_interview_case_impact(session)
+        session["ranked_priorities"] = ["refinancing_timing", "financial_exposure", "relationship_heartland"]
+
+        # Stage 2: Tradeoffs & Colloquy completion
+        trade_inputs = get_default_tradeoff_inputs()
+        trade_inputs.update(map_priorities_to_tradeoff_weights(session["ranked_priorities"]))
+        session["tradeoff_inputs"] = trade_inputs
+        session["tradeoff_results"] = compute_tradeoffs(trade_inputs)
+        colloquy = session.get("stage2_colloquy", _create_default_stage2_colloquy())
+        for k, qdata in colloquy.get("questions", {}).items():
+            qdata["status"] = "completed"
+            qdata["rating"] = "Strong"
+            qdata["score"] = 3
+            qdata["model_rule"] = STAGE2_COLLOQUY_QUESTIONS[k]["legal_rule"]
+        session["stage2_colloquy"] = colloquy
+
+        # Stage 3: Opponent Anticipation
+        opp_text = (
+            "If Lakeview files a Rule 12(b)(6) motion, Heartland's counsel will immediately request leave to amend under "
+            "Runnion v. Girl Scouts (Rule 15(a)) and use discovery to obtain internal Ticket #409, pushing litigation past our "
+            "75-day bank refinancing deadline. However, Heartland faces dairy supplier cash-flow pressures and values its $190k/yr "
+            "cold-storage relationship, making a confidential structured settlement ($35k cash + $20k storage fee credits) highly attractive."
+        )
+        session["opponent_anticipation"] = {
+            "text": opp_text,
+            "probability": 0.72,
+            "feedback": self._heuristic_opponent_feedback(opp_text, 0.72, session),
+            "updated_at": _now_iso(),
+        }
+
+        # Stage 4: Initial Strategy
+        terms = "$35,000 cash + $20,000 storage fee credits, mutual general release, confidentiality, and no admission of fault."
+        rationale = (
+            "Recommend Option A (Structured Settlement) with joint approval from CEO Elena Rostova and CFO David Park under Rule 1.13/1.2. "
+            "Under Section 11.2, direct liability is capped at $36,000 and consequential damages ($340,000) are barred, but filing a Rule 12(b)(6) "
+            "motion carries only a 9% chance of permanent dismissal under Runnion v. Girl Scouts and cannot rely on extrinsic dock logs or Ticket #409 "
+            "without Rule 12(d) conversion. Settlement resolves the lawsuit in ~38 days for ~$49,000 EV, clearing the 75-day bank refinancing deadline "
+            "and preserving Heartland's $190,000/year recurring revenue."
+        )
+        session["initial_strategy"] = {
+            "branch": "negotiate",
+            "terms": terms,
+            "rationale": rationale,
+            "created_at": _now_iso(),
+        }
+
+        # Stage 5: Simulated Event
+        session["simulated_event"] = trigger_simulated_event(
+            "negotiate",
+            {
+                "settlement_cash": 35000.0,
+                "storage_credits": 20000.0,
+                "opp_settlement_prob": 0.72,
+                "terms": terms,
+                "rationale": rationale,
+            },
+        )
+
+        # Stage 6: Reflection & 100-Point Evaluation
+        rev_rationale = (
+            "Persist in the structured settlement strategy. Heartland's counter-terms ($42,500 cash + $25,000 storage credits, mutual release, "
+            "confidentiality, and dismissal with prejudice in 38 days) confirm our Stage 2 EV model and Stage 3 opponent analysis. "
+            "This keeps Lakeview well ahead of the 75-day Midwest Business Bank refinancing deadline, avoids exposing Ticket #409 in discovery, "
+            "and preserves the $190k/yr Heartland relationship."
+        )
+        session["revision"] = {
+            "action": "persist",
+            "pivoted": False,
+            "rationale": rev_rationale,
+            "updated_at": _now_iso(),
+        }
+        session["rubric_evaluation"] = self._heuristic_strategic_evaluation(session)
+        session["sim_stage"] = 6
+        self.save_session(session)
+        return self.serialize_session(session)
 

@@ -183,6 +183,11 @@ class MotionGuidanceHandler(BaseHTTPRequestHandler):
                 self._send_json(200, state)
                 return
 
+            if route == "/api/session/demo":
+                state = ctx.sessions.create_prepared_demo_session()
+                self._send_json(200, state)
+                return
+
             if route == "/api/session/hydrate":
                 if not isinstance(snapshot, dict) or not snapshot.get("session_id"):
                     raise ValueError("Missing valid session_snapshot.")
